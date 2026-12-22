@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import Mock, PropertyMock, patch
 
 import pymssql
@@ -108,3 +109,22 @@ class TestMsSqlToHiveTransfer:
             recreate=mssql_to_hive_transfer.recreate,
             tblproperties=mssql_to_hive_transfer.tblproperties,
         )
+
+    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.MsSqlHook", autospec=True)
+    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.HiveCliHook", autospec=True)
+    def test_execute_loads_the_csv_before_it_is_deleted(self, mock_hive_hook, mock_mssql_hook):
+        """The CSV lives in a temporary file, so Hive has to read it while that file still exists."""
+        get_conn = mock_mssql_hook.return_value.get_conn.return_value.__enter__
+        cursor = get_conn.return_value.cursor.return_value.__enter__.return_value
+        cursor.description = [("col", pymssql.NUMBER.value)]
+        cursor.__iter__.return_value = iter([(1,), (2,)])
+        loaded = {}
+
+        def read_loaded_file(file_path, *args, **kwargs):
+            loaded["rows"] = Path(file_path).read_text().splitlines()
+
+        mock_hive_hook.return_value.load_file.side_effect = read_loaded_file
+
+        MsSqlToHiveOperator(**self.kwargs).execute(context={})
+
+        assert loaded["rows"] == ["1", "2"]
